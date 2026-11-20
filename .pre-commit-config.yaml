@@ -13,13 +13,13 @@ repos:
         args: [--markdown-linebreak-ext=md]
 
   - repo: https://github.com/commitizen-tools/commitizen
-    rev: v4.19.3
+    rev: v4.19.4
     hooks:
       - id: commitizen
         stages: [commit-msg]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.4
+    rev: v0.17.6
     hooks:
       - id: ruff-format
         types_or: [python, pyi, jupyter]
