@@ -1,8 +1,8 @@
 """Parent class of wrapper for Chemprop to make it compatible with scikit-learn."""
 
 import abc
+import logging
 from collections.abc import Sequence
-from numbers import Integral, Real
 from typing import Any, Literal, Self
 
 import numpy as np
@@ -17,6 +17,10 @@ from sklearn.model_selection import train_test_split
 from typing_extensions import override
 
 from molpipeline.estimators.chemprop.lightning_wrapper import get_params_trainer
+
+logger = logging.getLogger(__name__)
+_MIN_VALIDATION_SAMPLES = 50
+_MIN_TRAINING_SAMPLES = 100
 
 # pylint: enable=duplicate-code
 
@@ -215,6 +219,18 @@ class ABCChemprop(BaseEstimator, abc.ABC):
                 random_state,
             )
         )
+        training_sample_count = len(training_dataset)
+        if (
+            validation_dataset is not None
+            and isinstance(validation_set, (int, float))
+            and training_sample_count < _MIN_TRAINING_SAMPLES
+        ):
+            logger.warning(
+                "validation_set leaves only %d training samples; fewer than %d may "
+                "make model fitting unreliable.",
+                training_sample_count,
+                _MIN_TRAINING_SAMPLES,
+            )
 
         X.Y = y
         if sample_weight is not None:
@@ -298,22 +314,32 @@ class ABCChemprop(BaseEstimator, abc.ABC):
             validation_set.Y = validation_targets
             return molecule_dataset, validation_set
 
-        if isinstance(validation_set, bool) or not isinstance(validation_set, Real):
+        if isinstance(validation_set, bool) or not isinstance(
+            validation_set,
+            (int, float),
+        ):
             raise TypeError(
                 "validation_set must be an integer, a fraction, a "
                 "MoleculeDataset, or None.",
             )
-        if isinstance(validation_set, Integral):
-            if not 0 < validation_set < len(molecule_dataset):
-                raise ValueError(
-                    "Integer validation_set must be between 1 and "
-                    "len(molecule_dataset) - 1.",
-                )
-            test_size: int | float = int(validation_set)
-        else:
-            if not 0.0 < validation_set < 1.0:
-                raise ValueError("Fractional validation_set must be between 0 and 1.")
+        if 0.0 < validation_set < 1.0:
             test_size = float(validation_set)
+        elif validation_set > 1.0:
+            if not float(validation_set).is_integer():
+                raise ValueError("Validation sample counts must be whole numbers.")
+            test_size = int(validation_set)
+            if test_size < _MIN_VALIDATION_SAMPLES:
+                logger.warning(
+                    "validation_set selects only %d samples; fewer than %d may "
+                    "make validation metrics unreliable.",
+                    test_size,
+                    _MIN_VALIDATION_SAMPLES,
+                )
+        else:
+            raise ValueError(
+                "validation_set must be between 0 and 1 for a fraction, or a "
+                "whole-number sample count greater than 1.",
+            )
 
         stratify = None
         if (

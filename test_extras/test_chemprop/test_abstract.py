@@ -416,19 +416,26 @@ class TestABCChemprop(unittest.TestCase):
             n_jobs=0,
         )
 
-        with mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit:
-            estimator.fit(
-                molecule_dataset,
-                labels,
-                validation_set=0.25,
-                random_state=5,
-            )
+        with (
+            self.assertLogs(
+                "molpipeline.estimators.chemprop.abstract",
+                level="WARNING",
+            ) as warning_output,
+            mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit,
+        ):
+            estimator.fit(molecule_dataset, labels, validation_set=0.25, random_state=5)
 
         training_loader = trainer_fit.call_args.args[1]
         validation_loader = trainer_fit.call_args.args[2]
         self.assertEqual(len(training_loader.dataset), 6)
         self.assertEqual(len(validation_loader.dataset), 2)
         self.assertEqual(set(validation_loader.dataset.Y[:, 0]), {0, 1})
+        self.assertTrue(
+            any(
+                "only 6 training samples" in message
+                for message in warning_output.output
+            ),
+        )
 
     def test_fit_uses_integer_validation_size_and_random_state(self) -> None:
         """Test integer validation size and deterministic splitting."""
@@ -436,14 +443,32 @@ class TestABCChemprop(unittest.TestCase):
         estimator = ChempropClassifier(n_jobs=0)
         validation_smiles: list[str] = []
 
-        for _ in range(2):
-            with mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit:
+        for validation_set in (2, 2.0):
+            with (
+                self.assertLogs(
+                    "molpipeline.estimators.chemprop.abstract",
+                    level="WARNING",
+                ) as warning_output,
+                mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit,
+            ):
                 estimator.fit(
                     molecule_dataset,
                     labels,
-                    validation_set=2,
+                    validation_set=validation_set,
                     random_state=5,
                 )
+            self.assertTrue(
+                any(
+                    "fewer than 50" in message
+                    for message in warning_output.output
+                ),
+            )
+            self.assertTrue(
+                any(
+                    "only 6 training samples" in message
+                    for message in warning_output.output
+                ),
+            )
             validation_loader = trainer_fit.call_args.args[2]
             validation_smiles.append(validation_loader.dataset.smiles)
 
@@ -470,7 +495,16 @@ class TestABCChemprop(unittest.TestCase):
         training_data, labels = self._get_training_data()
         estimator = ChempropClassifier(n_jobs=0)
 
-        for validation_set in (0, 1.0, True):
+        for validation_set in (
+            0,
+            0.0,
+            1,
+            1.0,
+            2.5,
+            float("nan"),
+            float("inf"),
+            True,
+        ):
             with (
                 self.subTest(validation_set=validation_set),
                 self.assertRaises((TypeError, ValueError)),
