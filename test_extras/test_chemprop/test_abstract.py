@@ -4,9 +4,10 @@ import abc
 import tempfile
 import unittest
 from typing import Any, Generic, TypeVar
+from unittest import mock
 
 import torch
-from chemprop.data import MoleculeDataset
+from chemprop.data import MoleculeDatapoint, MoleculeDataset
 from lightning import pytorch as pl
 from sklearn.base import clone
 from typing_extensions import override
@@ -357,6 +358,22 @@ class TestABCChemprop(unittest.TestCase):
         dataset = MolToChemprop().transform(molecules)
         return dataset, [1, 0, 1]
 
+    @staticmethod
+    def _get_validation_data() -> tuple[MoleculeDataset, list[int]]:
+        """Create a balanced classification dataset for validation splitting.
+
+        Returns
+        -------
+        tuple[MoleculeDataset, list[int]]
+            Dataset and corresponding labels.
+
+        """
+        smiles = ["C", "CC", "CCC", "CCCC", "N", "CN", "CCN", "CCCN"]
+        dataset = MoleculeDataset(
+            [MoleculeDatapoint.from_smi(smile) for smile in smiles],
+        )
+        return dataset, [0, 0, 0, 0, 1, 1, 1, 1]
+
     def test_filter_params_callback(self) -> None:
         """Test the filter_params_callback method."""
         dummy_params = {
@@ -383,6 +400,82 @@ class TestABCChemprop(unittest.TestCase):
         )
         self.assertEqual(trainer_params, {"max_epochs": 50})
         self.assertEqual(other_params, {"other__param": "value"})
+
+    def test_fit_uses_stratified_validation_fraction(self) -> None:
+        """Test that fit passes a stratified validation loader to Lightning."""
+        molecule_dataset, labels = self._get_validation_data()
+        estimator = ChempropClassifier(
+            lightning_trainer=pl.Trainer(
+                accelerator="cpu",
+                callbacks=[],
+                enable_checkpointing=False,
+                enable_model_summary=False,
+                enable_progress_bar=False,
+                max_epochs=1,
+            ),
+            n_jobs=0,
+        )
+
+        with mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit:
+            estimator.fit(
+                molecule_dataset,
+                labels,
+                validation_set=0.25,
+                random_state=5,
+            )
+
+        training_loader = trainer_fit.call_args.args[1]
+        validation_loader = trainer_fit.call_args.args[2]
+        self.assertEqual(len(training_loader.dataset), 6)
+        self.assertEqual(len(validation_loader.dataset), 2)
+        self.assertEqual(set(validation_loader.dataset.Y[:, 0]), {0, 1})
+
+    def test_fit_uses_integer_validation_size_and_random_state(self) -> None:
+        """Test integer validation size and deterministic splitting."""
+        molecule_dataset, labels = self._get_validation_data()
+        estimator = ChempropClassifier(n_jobs=0)
+        validation_smiles: list[str] = []
+
+        for _ in range(2):
+            with mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit:
+                estimator.fit(
+                    molecule_dataset,
+                    labels,
+                    validation_set=2,
+                    random_state=5,
+                )
+            validation_loader = trainer_fit.call_args.args[2]
+            validation_smiles.append(validation_loader.dataset.smiles)
+
+        self.assertEqual(validation_smiles[0], validation_smiles[1])
+        self.assertEqual(len(validation_smiles[0]), 2)
+
+    def test_fit_accepts_explicit_validation_dataset(self) -> None:
+        """Test that a provided dataset is passed unchanged for validation."""
+        molecule_dataset, labels = self._get_validation_data()
+        validation_dataset = MoleculeDataset(
+            [MoleculeDatapoint.from_smi(smile) for smile in ["O", "CO"]],
+        )
+        validation_dataset.Y = [[0], [1]]
+        estimator = ChempropClassifier(n_jobs=0)
+
+        with mock.patch.object(estimator.lightning_trainer, "fit") as trainer_fit:
+            estimator.fit(molecule_dataset, labels, validation_set=validation_dataset)
+
+        validation_loader = trainer_fit.call_args.args[2]
+        self.assertIs(validation_loader.dataset, validation_dataset)
+
+    def test_fit_rejects_invalid_validation_set(self) -> None:
+        """Test that invalid validation sizes are rejected."""
+        training_data, labels = self._get_training_data()
+        estimator = ChempropClassifier(n_jobs=0)
+
+        for validation_set in (0, 1.0, True):
+            with (
+                self.subTest(validation_set=validation_set),
+                self.assertRaises((TypeError, ValueError)),
+            ):
+                estimator.fit(training_data, labels, validation_set=validation_set)
 
     def test_trainer_callbacks_direct(self) -> None:
         """Test callbacks passed through a Trainer are retained."""
