@@ -458,10 +458,7 @@ class TestABCChemprop(unittest.TestCase):
                     random_state=5,
                 )
             self.assertTrue(
-                any(
-                    "fewer than 50" in message
-                    for message in warning_output.output
-                ),
+                any("fewer than 50" in message for message in warning_output.output),
             )
             self.assertTrue(
                 any(

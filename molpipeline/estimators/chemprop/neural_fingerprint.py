@@ -1,5 +1,7 @@
 """Wrap Chemprop in a transformer returning the neural fingerprint as a numpy array."""
 
+# pylint: disable=duplicate-code  # Fit forwarding mirrors ChempropModel.fit.
+
 from collections.abc import Sequence
 from typing import Any, Literal, Self
 
