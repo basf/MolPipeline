@@ -1,5 +1,7 @@
 """Wrap Chemprop in a transformer returning the neural fingerprint as a numpy array."""
 
+# pylint: disable=duplicate-code  # Fit forwarding mirrors ChempropModel.fit.
+
 from collections.abc import Sequence
 from typing import Any, Literal, Self
 
@@ -79,6 +81,8 @@ class ChempropNeuralFP(ABCChemprop):
         y: Sequence[int | float] | npt.NDArray[np.int_ | np.float64],
         *,
         sample_weight: Sequence[float] | npt.NDArray[np.float64] | None = None,
+        validation_set: float | MoleculeDataset | None = None,
+        random_state: int | None = None,
     ) -> Self:
         """Fit the model.
 
@@ -90,6 +94,10 @@ class ChempropNeuralFP(ABCChemprop):
             The target data.
         sample_weight : npt.NDArray[np.float64] | None, optional
             Sample weights for the input data, by default None.
+        validation_set : float | MoleculeDataset | None, optional
+            Sample count, fraction, explicit dataset with targets, or None.
+        random_state : int | None, optional
+            Seed used for random validation sampling.
 
         Returns
         -------
@@ -99,7 +107,13 @@ class ChempropNeuralFP(ABCChemprop):
         """
         if self.disable_fitting:
             return self
-        return super().fit(X, y, sample_weight=sample_weight)
+        return super().fit(
+            X,
+            y,
+            sample_weight=sample_weight,
+            validation_set=validation_set,
+            random_state=random_state,
+        )
 
     def transform(
         self,
