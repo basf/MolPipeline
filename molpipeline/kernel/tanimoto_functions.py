@@ -6,17 +6,17 @@ from scipy import sparse
 
 
 def tanimoto_similarity_sparse(
-    matrix_a: sparse.csr_matrix | npt.NDArray[np.int_],
-    matrix_b: sparse.csr_matrix | npt.NDArray[np.int_],
+    matrix_a: sparse.csr_matrix | npt.NDArray[np.int_] | list[list[int]],
+    matrix_b: sparse.csr_matrix | npt.NDArray[np.int_] | list[list[int]],
 ) -> npt.NDArray[np.float64]:
     """Calculate a matrix of tanimoto similarities between feature matrix a and b.
 
     Parameters
     ----------
-    matrix_a : sparse.csr_matrix
-        Feature matrix A.
-    matrix_b : sparse.csr_matrix
-        Feature matrix B.
+    matrix_a : sparse.csr_matrix | npt.NDArray[np.int_] | list[list[int]]
+        Binary feature matrix A.
+    matrix_b : sparse.csr_matrix | npt.NDArray[np.int_] | list[list[int]]
+        Binary feature matrix B.
 
     Returns
     -------
@@ -25,13 +25,16 @@ def tanimoto_similarity_sparse(
         and instances of B (columns/second dim).
 
     """
-    if isinstance(matrix_a, np.ndarray):
+    same_input = matrix_a is matrix_b
+    if isinstance(matrix_a, (np.ndarray, list)):
         matrix_a = sparse.csr_matrix(matrix_a)
-    if isinstance(matrix_b, np.ndarray):
+    if same_input:
+        matrix_b = matrix_a
+    elif isinstance(matrix_b, (np.ndarray, list)):
         matrix_b = sparse.csr_matrix(matrix_b)
     intersection = matrix_a.dot(matrix_b.transpose()).toarray()
     norm_1 = np.array(matrix_a.sum(axis=1))
-    norm_2 = norm_1 if matrix_a is matrix_b else np.array(matrix_b.sum(axis=1))
+    norm_2 = norm_1 if same_input else np.array(matrix_b.sum(axis=1))
     union = norm_1 + norm_2.T - intersection
     # avoid division by zero https://stackoverflow.com/a/37977222
     return np.divide(
