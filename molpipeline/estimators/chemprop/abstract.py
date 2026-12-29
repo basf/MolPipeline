@@ -13,14 +13,62 @@ from chemprop.models.model import MPNN
 from lightning import pytorch as pl
 from lightning.pytorch.callbacks import ModelCheckpoint
 from sklearn.base import BaseEstimator
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import ShuffleSplit, StratifiedShuffleSplit
 from typing_extensions import override
 
 from molpipeline.estimators.chemprop.lightning_wrapper import get_params_trainer
 
 logger = logging.getLogger(__name__)
-_MIN_VALIDATION_SAMPLES = 50
 _MIN_TRAINING_SAMPLES = 100
+
+
+def _build_subset_datasets(
+    molecule_dataset: MoleculeDataset,
+    y: npt.NDArray[np.int_ | np.float64],
+    training_indices: npt.NDArray[np.intp],
+    validation_indices: npt.NDArray[np.intp],
+) -> tuple[MoleculeDataset, MoleculeDataset]:
+    """Build training and validation datasets from row indices of a dataset.
+
+    Parameters
+    ----------
+    molecule_dataset : MoleculeDataset
+        Dataset to take the rows from.
+    y : npt.NDArray[np.int_ | np.float64]
+        Targets for all rows of molecule_dataset.
+    training_indices : npt.NDArray[np.intp]
+        Row indices of the training subset.
+    validation_indices : npt.NDArray[np.intp]
+        Row indices of the validation subset.
+
+    Returns
+    -------
+    tuple[MoleculeDataset, MoleculeDataset]
+        Training dataset and validation dataset.
+
+    """
+    training_dataset = MoleculeDataset(
+        [molecule_dataset.data[index] for index in training_indices],
+        featurizer=molecule_dataset.featurizer,
+        n_workers=molecule_dataset.n_workers,
+    )
+    validation_dataset = MoleculeDataset(
+        [molecule_dataset.data[index] for index in validation_indices],
+        featurizer=molecule_dataset.featurizer,
+        n_workers=molecule_dataset.n_workers,
+    )
+    for subset_dataset, subset_indices in (
+        (training_dataset, training_indices),
+        (validation_dataset, validation_indices),
+    ):
+        subset_dataset.Y = y[subset_indices]
+        subset_dataset.X_d = molecule_dataset.X_d[subset_indices]
+        subset_dataset.V_fs = [molecule_dataset.V_fs[index] for index in subset_indices]
+        subset_dataset.E_fs = [molecule_dataset.E_fs[index] for index in subset_indices]
+        subset_dataset.V_ds = [molecule_dataset.V_ds[index] for index in subset_indices]
+        subset_dataset.cache = molecule_dataset.cache
+    return training_dataset, validation_dataset
+
 
 # pylint: enable=duplicate-code
 
@@ -222,7 +270,7 @@ class ABCChemprop(BaseEstimator, abc.ABC):
         training_sample_count = len(training_dataset)
         if (
             validation_dataset is not None
-            and isinstance(validation_set, (int, float))
+            and not isinstance(validation_set, MoleculeDataset)
             and training_sample_count < _MIN_TRAINING_SAMPLES
         ):
             logger.warning(
@@ -286,7 +334,7 @@ class ABCChemprop(BaseEstimator, abc.ABC):
         Raises
         ------
         ValueError
-            If the validation size or explicit dataset targets are invalid.
+            If the explicit validation dataset has invalid targets.
         TypeError
             If validation_set is not a supported type.
 
@@ -322,66 +370,34 @@ class ABCChemprop(BaseEstimator, abc.ABC):
                 "validation_set must be an integer, a fraction, a "
                 "MoleculeDataset, or None.",
             )
-        if 0.0 < validation_set < 1.0:
-            test_size = float(validation_set)
-        elif validation_set > 1.0:
-            if not float(validation_set).is_integer():
-                raise ValueError("Validation sample counts must be whole numbers.")
-            test_size = int(validation_set)
-            if test_size < _MIN_VALIDATION_SAMPLES:
-                logger.warning(
-                    "validation_set selects only %d samples; fewer than %d may "
-                    "make validation metrics unreliable.",
-                    test_size,
-                    _MIN_VALIDATION_SAMPLES,
-                )
-        else:
-            raise ValueError(
-                "validation_set must be between 0 and 1 for a fraction, or a "
-                "whole-number sample count greater than 1.",
-            )
-
-        stratify = None
+        stratify_labels = None
         if (
             getattr(self, "_estimator_type", None) == "classifier"
             and y.shape[1] == 1
             and np.isfinite(y).all()
         ):
-            stratify = y[:, 0]
-        training_indices, validation_indices = train_test_split(
-            np.arange(len(molecule_dataset)),
-            test_size=test_size,
-            random_state=random_state,
-            stratify=stratify,
+            stratify_labels = y[:, 0]
+        if stratify_labels is None:
+            splitter: ShuffleSplit | StratifiedShuffleSplit = ShuffleSplit(
+                n_splits=1,
+                test_size=validation_set,
+                random_state=random_state,
+            )
+        else:
+            splitter = StratifiedShuffleSplit(
+                n_splits=1,
+                test_size=validation_set,
+                random_state=random_state,
+            )
+        training_indices, validation_indices = next(
+            splitter.split(np.arange(len(molecule_dataset)), stratify_labels),
         )
-        training_dataset = MoleculeDataset(
-            [molecule_dataset.data[index] for index in training_indices],
-            featurizer=molecule_dataset.featurizer,
-            n_workers=molecule_dataset.n_workers,
+        return _build_subset_datasets(
+            molecule_dataset,
+            y,
+            training_indices,
+            validation_indices,
         )
-        validation_dataset = MoleculeDataset(
-            [molecule_dataset.data[index] for index in validation_indices],
-            featurizer=molecule_dataset.featurizer,
-            n_workers=molecule_dataset.n_workers,
-        )
-        for subset_dataset, subset_indices in (
-            (training_dataset, training_indices),
-            (validation_dataset, validation_indices),
-        ):
-            subset_dataset.Y = y[subset_indices]
-            subset_dataset.X_d = molecule_dataset.X_d[subset_indices]
-            subset_dataset.V_fs = [
-                molecule_dataset.V_fs[index] for index in subset_indices
-            ]
-            subset_dataset.E_fs = [
-                molecule_dataset.E_fs[index] for index in subset_indices
-            ]
-            subset_dataset.V_ds = [
-                molecule_dataset.V_ds[index] for index in subset_indices
-            ]
-            subset_dataset.cache = molecule_dataset.cache
-
-        return training_dataset, validation_dataset
 
     def set_params(self, **params: Any) -> Self:
         """Set the parameters of the model.

@@ -443,7 +443,7 @@ class TestABCChemprop(unittest.TestCase):
         estimator = ChempropClassifier(n_jobs=0)
         validation_smiles: list[str] = []
 
-        for validation_set in (2, 2.0):
+        for _ in range(2):
             with (
                 self.assertLogs(
                     "molpipeline.estimators.chemprop.abstract",
@@ -454,12 +454,9 @@ class TestABCChemprop(unittest.TestCase):
                 estimator.fit(
                     molecule_dataset,
                     labels,
-                    validation_set=validation_set,
+                    validation_set=2,
                     random_state=5,
                 )
-            self.assertTrue(
-                any("fewer than 50" in message for message in warning_output.output),
-            )
             self.assertTrue(
                 any(
                     "only 6 training samples" in message
@@ -495,7 +492,6 @@ class TestABCChemprop(unittest.TestCase):
         for validation_set in (
             0,
             0.0,
-            1,
             1.0,
             2.5,
             float("nan"),
