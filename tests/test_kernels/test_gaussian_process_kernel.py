@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 import numpy.typing as npt
+from scipy import sparse
 from sklearn.gaussian_process import GaussianProcessClassifier, GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, Kernel, Sum
 
@@ -12,6 +13,7 @@ from molpipeline import Pipeline
 from molpipeline.any2mol import AutoToMol
 from molpipeline.kernel.gaussian_process_kernel import (
     ExponentialTanimotoKernel,
+    TanimotoDecayKernel,
     TanimotoKernel,
 )
 from molpipeline.kernel.tanimoto_functions import tanimoto_similarity_sparse
@@ -224,3 +226,103 @@ class TestExponentialTanimotoKernel(GPKernelTestMixin, unittest.TestCase):
         """Test diag returns ones."""
         d = self.kernel.diag(self.feature_matrix_a)
         np.testing.assert_array_equal(d, np.ones(self.feature_matrix_a.shape[0]))
+
+
+class TestTanimotoDecayKernel(GPKernelTestMixin, unittest.TestCase):
+    """Tests for TanimotoDecayKernel."""
+
+    def setUp(self) -> None:
+        """Create a kernel for the shared pipeline tests."""
+        super().setUp()
+        self.kernel = TanimotoDecayKernel()
+
+    def test_known_similarities(self) -> None:
+        """At gamma=log(4), similarity 1/2 gives covariance 1/4."""
+        features = np.array([[1, 0], [1, 1], [0, 1], [0, 0]])
+        kernel = TanimotoDecayKernel(gamma=np.log(4.0))
+        matrix, grad = kernel(features, eval_gradient=True)
+        expected = np.array(
+            [
+                [1, 0.25, 0, 0],
+                [0.25, 1, 0.25, 0],
+                [0, 0.25, 1, 0],
+                [0, 0, 0, 0],
+            ],
+            dtype=float,
+        )
+        np.testing.assert_allclose(matrix, expected)
+        np.testing.assert_array_equal(kernel.diag(features), matrix.diagonal())
+        endpoints = np.isin(expected, [0, 1])
+        np.testing.assert_array_equal(grad[:, :, 0][endpoints], 0)
+        self.assertFalse(kernel.is_stationary())
+
+    def test_gradient(self) -> None:
+        """Check the derivative in log space against central differences."""
+        features = self.feature_matrix_a
+        step = 1e-5
+        for gamma in (0.1, 2.0):
+            with self.subTest(gamma=gamma):
+                kernel = TanimotoDecayKernel(gamma=gamma)
+                matrix, grad = kernel(features, eval_gradient=True)
+                np.testing.assert_array_equal(matrix, kernel(features))
+                np.testing.assert_allclose(kernel.theta, [np.log(gamma)])
+                theta = kernel.theta
+                kernel.theta = theta + step
+                upper = kernel(features)
+                kernel.theta = theta - step
+                lower = kernel(features)
+                expected = np.subtract(upper, lower) / (2 * step)
+                self.assertEqual(grad.shape, (*matrix.shape, 1))
+                np.testing.assert_allclose(grad[:, :, 0], expected, atol=1e-10)
+
+    def test_fixed_gamma(self) -> None:
+        """Fixed gamma contributes no dimensions to a composite kernel."""
+        kernel = TanimotoDecayKernel(gamma=2.0, gamma_bounds="fixed")
+        self.assertEqual(kernel.n_dims, 0)
+        matrix, grad = kernel(self.feature_matrix_a, self.feature_matrix_b, True)
+        self.assertEqual(grad.shape, (3, 2, 0))
+        np.testing.assert_allclose(
+            matrix,
+            np.transpose(kernel(self.feature_matrix_b, self.feature_matrix_a)),
+        )
+        combined = kernel + RBF()
+        self.assertEqual(
+            combined(self.feature_matrix_a, eval_gradient=True)[1].shape,
+            (3, 3, 1),
+        )
+
+    def test_binary_dtypes(self) -> None:
+        """Intersection counts must neither overflow nor use boolean arithmetic."""
+        features = np.tile([[1, 0], [1, 1], [0, 0]], (1, 300))
+        expected = np.asarray(self.kernel(features))
+        for dtype in (bool, np.uint8):
+            dense = features.astype(dtype)
+            for matrix in (dense, sparse.csr_matrix(dense)):
+                np.testing.assert_array_equal(self.kernel(matrix), expected)
+                np.testing.assert_array_equal(
+                    self.kernel.diag(matrix),
+                    expected.diagonal(),
+                )
+
+    def test_positive_semidefinite(self) -> None:
+        """Exercise all four-bit fingerprints, including an empty row and a repeat."""
+        features = np.array([[n >> i & 1 for i in range(4)] for n in range(16)])
+        features = np.vstack((features, features[1]))
+        for gamma in (0.001, 0.5, 5.0):
+            matrix = TanimotoDecayKernel(gamma=gamma)(features)
+            self.assertGreaterEqual(np.linalg.eigvalsh(matrix).min(), -1e-12)
+
+    def test_invalid_inputs(self) -> None:
+        """Reject invalid rates, bounds and nonbinary fingerprints."""
+        for gamma in (0.0, -1.0, np.inf, np.nan):
+            with self.assertRaisesRegex(ValueError, "gamma"):
+                TanimotoDecayKernel(gamma=gamma)(self.feature_matrix_a)
+        for bounds in ((0.0, 5.0), (2.0, 1.0), (1.0, np.inf)):
+            with self.assertRaisesRegex(ValueError, "gamma_bounds"):
+                TanimotoDecayKernel(gamma_bounds=bounds)(self.feature_matrix_a)
+        for invalid in ([[2, 0]], [[0.5, 1]], [[np.nan, 0]], [1, 0]):
+            with self.assertRaisesRegex(ValueError, "binary"):
+                self.kernel(invalid)
+        duplicate = sparse.csr_matrix(([1, 1], [0, 0], [0, 2]), shape=(1, 2))
+        with self.assertRaisesRegex(ValueError, "canonical"):
+            self.kernel(duplicate)
