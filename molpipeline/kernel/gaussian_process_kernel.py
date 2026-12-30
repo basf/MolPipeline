@@ -89,6 +89,31 @@ class ExponentialTanimotoKernel(StationaryKernelMixin, Kernel):
     similarity values. Exponents smaller than 1 lead to similarity values which are
     closer to 1 with a more narrow distribution.
 
+    Notes
+    -----
+    Non-integer powers can make the covariance matrix indefinite, even for
+    binary fingerprints. This can cause a Cholesky failure during fitting or
+    a negative predictive variance. Setting `exponent=2` only sets the initial
+    value when the Gaussian process optimizes the kernel.
+
+    For nonempty binary fingerprints, a fixed positive integer power preserves
+    positive semidefiniteness by the Schur product theorem. Use `TanimotoKernel`
+    directly for power one or the `**` operator for higher integer powers.
+    Store the bits in a wide integer type such as `np.int64` so that dot
+    products count all shared bits without overflowing.
+
+    Examples
+    --------
+    Keep the power fixed at two during fitting.
+
+    >>> import numpy as np
+    >>> from sklearn.gaussian_process import GaussianProcessRegressor
+    >>> from molpipeline.kernel.gaussian_process_kernel import TanimotoKernel
+    >>> X = np.array([[1, 0], [1, 1], [0, 1]], dtype=np.int64)
+    >>> gp = GaussianProcessRegressor(kernel=TanimotoKernel() ** 2)
+    >>> gp.fit(X, [0.0, 1.0, 0.0]).kernel_.n_dims
+    0
+
     """
 
     @property
