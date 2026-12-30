@@ -144,14 +144,14 @@ class ExponentialTanimotoKernel(StationaryKernelMixin, Kernel):
         Y : npt.NDArray[np.int_], shape (n_samples_Y, n_features), optional
             Second input data. If None, Y is set to X.
         eval_gradient: bool, default: False
-            Whether to compute the gradient with respect to the kernel hyperparameters.
+            Whether to compute the gradient with respect to the log of the exponent.
 
         Returns
         -------
         K : array, shape (n_samples_X, n_samples_Y)
             Kernel matrix.
         K_gradient : array, shape (n_samples_X, n_samples_Y, n_hyperparameters)
-            The gradient of the kernel matrix with respect to the hyperparameters.
+            The gradient of the kernel matrix with respect to the log of the exponent.
             Only returned when eval_gradient is True.
 
         """
@@ -161,9 +161,13 @@ class ExponentialTanimotoKernel(StationaryKernelMixin, Kernel):
         sim = np.power(tanimoto, self.exponent)
         if not eval_gradient:
             return sim
-        grad = np.power(tanimoto, self.exponent) * np.log10(tanimoto)
-        grad += np.eye(X.shape[0]) * 1e-9
-        sim += np.eye(X.shape[0]) * 1e-9
+        # Zero similarities stay zero for every positive exponent.
+        log_tanimoto = np.log(
+            tanimoto,
+            out=np.zeros_like(tanimoto),
+            where=tanimoto != 0,
+        )
+        grad = self.exponent * sim * log_tanimoto
         return sim, grad[:, :, np.newaxis]
 
     @override
