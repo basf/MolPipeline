@@ -128,6 +128,17 @@ class TestTanimotoKernel(GPKernelTestMixin, unittest.TestCase):
         super().setUp()
         self.kernel = TanimotoKernel()
 
+    def test_fixed_integer_power(self) -> None:
+        """Check that fitting preserves the squared Tanimoto kernel."""
+        kernel = TanimotoKernel() ** 2
+        self.assertEqual(kernel.n_dims, 0)
+        model = GaussianProcessRegressor(kernel=kernel, alpha=0.0)
+        model.fit(np.array([[1, 0], [0, 1]]), [0.0, 1.0])
+        mean, cov = model.predict(np.array([[1, 1]]), return_cov=True)
+        # The training matrix is the identity and both cross-covariances are 1/4.
+        np.testing.assert_allclose(mean, [0.25])
+        np.testing.assert_allclose(cov, [[0.875]])
+
     def test_call_self_no_gradient(self) -> None:
         """Test similarity matrix when Y is None (self-similarity)."""
         kernel_matrix = self.kernel(self.feature_matrix_a)
