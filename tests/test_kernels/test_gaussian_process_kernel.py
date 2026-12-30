@@ -161,8 +161,7 @@ class TestExponentialTanimotoKernel(GPKernelTestMixin, unittest.TestCase):
     """Tests for ExponentialTanimotoKernel."""
 
     def setUp(self) -> None:
-        """Create fingerprints without zero pairwise similarity."""
-        # Ensure no zero similarities: cumulative feature inclusion
+        """Create an exponential Tanimoto kernel."""
         super().setUp()
         self.kernel = ExponentialTanimotoKernel(exponent=2.0)
 
@@ -198,27 +197,32 @@ class TestExponentialTanimotoKernel(GPKernelTestMixin, unittest.TestCase):
         )
 
     def test_call_with_gradient(self) -> None:
-        """Test kernel matrix and gradient computation."""
-        tanimoto = tanimoto_similarity_sparse(
-            self.feature_matrix_a,
-            self.feature_matrix_a,
-        )
-        kernel_matrix, grad = self.kernel(self.feature_matrix_a, eval_gradient=True)
-        # Expected sim includes small diagonal epsilon (1e-9)
-        expected_sim = (
-            tanimoto**self.kernel.exponent
-            + np.eye(self.feature_matrix_a.shape[0]) * 1e-9
-        )
-        self.assertTrue(np.allclose(kernel_matrix, expected_sim))
-        # Gradient shape
-        self.assertEqual(
-            grad.shape,
-            (self.feature_matrix_a.shape[0], self.feature_matrix_a.shape[0], 1),
-        )
-        base_grad = (tanimoto**self.kernel.exponent) * np.log10(tanimoto)
-        expected_grad = base_grad + np.eye(self.feature_matrix_a.shape[0]) * 1e-9
-        self.assertTrue(np.allclose(grad[:, :, 0], expected_grad))
-        self.assertFalse(np.isnan(grad).any(), "Gradient contains NaN values.")
+        """Compare the gradient with central differences in log-exponent space."""
+        features = self.feature_matrix_a
+        step = 1e-5
+        for exponent in (0.5, 2.0):
+            with self.subTest(exponent=exponent):
+                kernel = ExponentialTanimotoKernel(exponent=exponent)
+                matrix, grad = kernel(features, eval_gradient=True)
+                baseline = kernel(features)
+                theta = kernel.theta
+                kernel.theta = theta + step
+                upper = kernel(features)
+                kernel.theta = theta - step
+                lower = kernel(features)
+                expected = np.subtract(upper, lower) / (2 * step)
+                self.assertEqual(grad.shape, (*matrix.shape, 1))
+                self.assertTrue(np.allclose(grad[:, :, 0], expected, atol=1e-10))
+                self.assertTrue(np.array_equal(matrix, baseline))
+
+    def test_gradient_at_zero_and_one(self) -> None:
+        """Disjoint and identical fingerprints have zero gradient."""
+        features = np.array([[1, 0], [1, 0], [0, 1]])
+        kernel = ExponentialTanimotoKernel(exponent=2.0)
+        with np.errstate(divide="raise", invalid="raise"):
+            matrix, grad = kernel(features, eval_gradient=True)
+        self.assertTrue(np.array_equal(matrix, kernel(features)))
+        self.assertTrue(np.all(grad == 0))
 
     def test_diag(self) -> None:
         """Test diag returns ones."""
