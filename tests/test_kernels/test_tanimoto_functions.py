@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 import numpy.typing as npt
 from scipy import sparse
+from sklearn.svm import SVC
 
 from molpipeline.kernel.tanimoto_functions import (
     pairwise_tanimoto_distance,
@@ -37,6 +38,25 @@ class ABCTanimotoTestCase(unittest.TestCase):
 
 class TestTanimotoSimilaritySparse(ABCTanimotoTestCase):
     """Tests for `tanimoto_similarity_sparse` with mixed dense/sparse inputs."""
+
+    def test_svc_with_mixed_inputs(self) -> None:
+        """Compare the SVC kernel with precomputed Tanimoto similarities."""
+        labels = [0, 1]
+        reference = SVC(kernel="precomputed").fit(self.sim_a_a_expected, labels)
+        expected = reference.predict(self.sim_a_b_expected.T)
+        scores = reference.decision_function(self.sim_a_b_expected.T)
+
+        train_np, query_np = self.matrix_a_np, self.matrix_b_np
+        for train in (train_np.tolist(), train_np, self.matrix_a_sparse):
+            with self.subTest(train=type(train)):
+                model = SVC(kernel=tanimoto_similarity_sparse).fit(train, labels)
+                for query in (query_np.tolist(), query_np, self.matrix_b_sparse):
+                    with self.subTest(query=type(query)):
+                        np.testing.assert_array_equal(model.predict(query), expected)
+                        np.testing.assert_allclose(
+                            model.decision_function(query),
+                            scores,
+                        )
 
     def test_tanimoto_similarity_numpy_inputs(self) -> None:
         """Validate correct similarity for dense NumPy inputs."""
